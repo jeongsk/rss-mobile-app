@@ -38,6 +38,10 @@ struct ArticleListContainer: View {
     #else
     @State private var searchText = ""
     #endif
+    /// 검색 결과를 받은 검색어와 조건. 입력이 바뀌면 잠깐 기다렸다(SearchDebounce) 백그라운드에서 찾은 뒤 바꾼다.
+    @State private var appliedSearch = ""
+    @State private var searchedRequest: ArticleQuery?
+    @State private var matchKeys: [String]?
     @State private var searchScope = SearchScope.current
 
     enum SearchScope: String, CaseIterable, Identifiable {
@@ -88,13 +92,35 @@ struct ArticleListContainer: View {
         }
     }
 
-    private var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var isSearching: Bool { !SearchText.needle(appliedSearch).isEmpty }
     /// 검색 중이고 "전체 글" 범위를 골랐는가
     private var widened: Bool { isSearching && searchScope == .everything }
 
+    /// 목록 쿼리: 검색 중이면 백그라운드에서 찾아 둔 글(matchKeys)만 고른다
     private var query: ArticleQuery {
-        var q = ArticleQuery(search: searchText)
-        guard !widened else { return q }
+        var q = makeQuery(search: appliedSearch)
+        // 읽지 않음 / 나중에 읽기 화면은 방금 읽은 글을 화면을 떠날 때까지 남겨 둔다
+        q.keepVisible = app.sessionReadKeys
+        if q.isSearching { q.matchKeys = matchKeys }
+        return q
+    }
+
+    /// 지금 입력한 말로 찾을 조건. 바뀌면 다시 찾는다.
+    private var searchRequest: ArticleQuery { makeQuery(search: searchText) }
+
+    /// 입력한 검색어의 결과를 아직 받지 못함 (기다리거나 찾는 중)
+    private var searchPending: Bool {
+        searchRequest.isSearching && searchRequest != searchedRequest
+    }
+
+    private func savedFirst(_ q: ArticleQuery) -> Bool {
+        scope == .saved && !(q.isSearching && searchScope == .everything)
+    }
+
+    private func makeQuery(search: String) -> ArticleQuery {
+        var q = ArticleQuery(search: search, nameMatchedFeedIDs: ArticleQuery.feedIDs(matching: search, in: feeds))
+        let isSearching = q.isSearching
+        guard !(isSearching && searchScope == .everything) else { return q }
         switch scope {
         case .all: q.unreadOnly = unreadOnly && !isSearching
         case .unread: q.unreadOnly = true
@@ -104,16 +130,36 @@ struct ArticleListContainer: View {
             q.feedIDs = feedIDs
             q.unreadOnly = unreadOnly && !isSearching
         }
-        // 읽지 않음 / 나중에 읽기 화면은 방금 읽은 글을 화면을 떠날 때까지 남겨 둔다
-        q.keepVisible = app.sessionReadKeys
         return q
     }
 
+    /// 치는 동안은 기다렸다가 백그라운드에서 찾는다. 지울 때는 바로 반영한다.
+    private func runSearch() async {
+        let request = searchRequest
+        let text = searchText
+        guard request.isSearching else {
+            appliedSearch = text
+            matchKeys = nil
+            searchedRequest = nil
+            return
+        }
+        if let wait = SearchDebounce.wait(before: text) {
+            do { try await Task.sleep(for: wait) } catch { return }
+        }
+        let keys = await app.searcher().keys(for: request, savedFirst: savedFirst(request), limit: ArticleListView.fetchLimit)
+        guard !Task.isCancelled else { return }
+        matchKeys = keys
+        appliedSearch = text
+        searchedRequest = request
+    }
+
     var body: some View {
-        ArticleListView(query: query, savedFirst: scope == .saved && !widened, layout: layout, selection: $selection)
+        ArticleListView(query: query, savedFirst: savedFirst(query), layout: layout,
+                        searchPending: searchPending, selection: $selection)
             .navigationTitle(title)
-            .onChange(of: searchText, initial: true) { app.searchQuery = searchText.trimmingCharacters(in: .whitespaces) }
-            .searchable(text: $searchText, prompt: "제목·본문 검색")
+            .task(id: searchRequest) { await runSearch() }
+            .onChange(of: appliedSearch, initial: true) { app.searchQuery = appliedSearch.trimmingCharacters(in: .whitespaces) }
+            .searchable(text: $searchText, prompt: "제목·본문·피드 이름 검색")
             .searchScopes($searchScope) {
                 if scope != .all {
                     ForEach(SearchScope.allCases) { Text($0.rawValue).tag($0) }
@@ -191,18 +237,24 @@ struct ArticleListView: View {
     @Environment(\.openURL) private var openURL
     private let isSavedScope: Bool
     private let isSearching: Bool
+    /// 입력한 검색어가 아직 쿼리에 들어가지 않음 (기다리는 중)
+    private let searchPending: Bool
+    private let searchTerm: String
     @Environment(AppModel.self) private var app
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    init(query: ArticleQuery, savedFirst: Bool, layout: ListLayout, selection: Binding<PersistentIdentifier?>) {
+    init(query: ArticleQuery, savedFirst: Bool, layout: ListLayout, searchPending: Bool = false,
+         selection: Binding<PersistentIdentifier?>) {
         self.layout = layout
         isSavedScope = savedFirst
-        isSearching = !query.search.trimmingCharacters(in: .whitespaces).isEmpty
+        isSearching = query.isSearching
+        self.searchPending = searchPending
+        searchTerm = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
         _selection = selection
         let order = savedFirst ? SortDescriptor(\Article.savedAt, order: .reverse)
                                : SortDescriptor(\Article.publishedAt, order: .reverse)
         var descriptor = FetchDescriptor<Article>(predicate: query.predicate, sortBy: [order])
-        descriptor.fetchLimit = 1000
+        descriptor.fetchLimit = Self.fetchLimit
         // 목록에 필요 없는 큰 본문 컬럼(본문, 검색용 평문)은 읽지 않는다
         descriptor.propertiesToFetch = [\.key, \.feedID, \.feedTitle, \.title, \.snippet, \.imageURL,
                                         \.publishedAt, \.isRead, \.isStarred, \.contentStatusRaw,
@@ -216,6 +268,8 @@ struct ArticleListView: View {
         _highlightMatches = Query(hd)
     }
 
+    static let fetchLimit = 1000
+
     private var feedsByID: [UUID: Feed] {
         Dictionary(feeds.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -223,8 +277,12 @@ struct ArticleListView: View {
     var body: some View {
         Group {
             if articles.isEmpty && highlightMatches.isEmpty {
-                if isSearching {
-                    ContentUnavailableView.search
+                if searchPending {
+                    // 한글을 치는 도중의 글자는 아무것도 맞지 않으므로 "결과 없음"을 바로 보이지 않는다
+                    ProgressView("검색 중…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if isSearching {
+                    ContentUnavailableView.search(text: searchTerm)
                 } else if isSavedScope {
                     ContentUnavailableView("나중에 읽을 글이 없습니다", systemImage: "clock",
                                            description: Text("글을 왼쪽으로 밀거나 길게 눌러 담아 두세요."))
@@ -236,6 +294,16 @@ struct ArticleListView: View {
                 grid
             } else {
                 list
+            }
+        }
+        .overlay(alignment: .top) {
+            if searchPending && !(articles.isEmpty && highlightMatches.isEmpty) {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 4)
+                    .accessibilityLabel("검색 중")
             }
         }
         .refreshable { await app.refreshAll() }
@@ -251,6 +319,13 @@ struct ArticleListView: View {
                             .buttonStyle(.plain)
                     }
                 }
+            }
+            if isSearching && !searchPending {
+                Text(articles.count >= Self.fetchLimit ? "글 \(Self.fetchLimit)개 이상" : "글 \(articles.count)개")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("searchResultCount")
             }
             ForEach(articles) { article in
                 Group {

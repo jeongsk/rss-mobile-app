@@ -24,6 +24,7 @@
 | 소개 사이트 | GeekNews는 원문 기사 링크와 댓글(Hacker News 의견 포함)을 함께 표시 |
 | 읽기 스타일 | 테마 5종, 글자 크기, 줄·문단 간격, 여백, 양쪽 정렬, 사용자 폰트(TTF·OTF) |
 | 번역 | Apple 기기 내 번역(무료, 오프라인 가능). 원문만 / 원문+번역 / 번역만 |
+| 검색 | 제목·본문·피드 이름·저자로 글 검색 (대소문자·띄어쓰기 무시, 부분 일치). 하이라이트·메모도 함께 찾고, 연 글에서 일치하는 곳을 칠한다. 사이드바에서 구독 이름 거르기 |
 | 하이라이트·메모 | 글자를 길게 눌러 선택 → 하이라이트 또는 메모. 모아보기, Markdown 내보내기 |
 | 읽어주기(TTS) | 문장 표시, 속도·음성 선택, 번역문 읽기, 읽지 않은 글 연속 듣기, 잠금 화면 제어 |
 | 기기 간 동기화 | iCloud Drive의 폴더 하나로 아이폰·아이패드 동기화 |
@@ -84,6 +85,7 @@
 ./test.sh -only-testing:RSSReaderTests
 ./run.sh "iPhone 17" -demo  # 샘플 구독을 넣고 실행 (DEBUG)
 TEST_RUNNER_LIVE_TESTS=1 ./test.sh -only-testing:RSSReaderTests/LiveExtractionTests  # 실제 사이트 본문 추출 점검
+TEST_RUNNER_SEARCH_PERF=1 ./test.sh -only-testing:RSSReaderTests/SearchPerformanceTests  # 글 2만 개 검색 시간
 TEST_RUNNER_DEMO_VIDEO=1 ./test.sh -only-testing:RSSReaderUITests/DemoUITests  # 데모 흐름 (녹화: xcrun simctl io booted recordVideo demo.mp4)
 ```
 

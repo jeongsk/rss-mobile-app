@@ -19,6 +19,7 @@ final class AppModel {
     /// 알림을 눌러 열어야 할 글 (RootView 가 처리하면 비운다)
     var pendingArticleKey: String?
     private var refresherInstance: FeedRefresher?
+    @ObservationIgnored private var searcherInstance: ArticleSearcher?
 
     init(container: ModelContainer) {
         self.container = container
@@ -27,6 +28,15 @@ final class AppModel {
     private func refresher() async -> FeedRefresher {
         if refresherInstance == nil { refresherInstance = FeedRefresher(modelContainer: container) }
         return refresherInstance!
+    }
+
+    /// 검색용 백그라운드 액터. 메인 스레드에서 만들면 그 액터의 일도 메인에서 돌기 때문에 분리된 작업에서 만든다.
+    func searcher() async -> ArticleSearcher {
+        if let searcherInstance { return searcherInstance }
+        let container = container
+        let made = await Task.detached { ArticleSearcher(modelContainer: container) }.value
+        if searcherInstance == nil { searcherInstance = made }
+        return searcherInstance!
     }
 
     func refreshAll(cache: Bool = true) async {
