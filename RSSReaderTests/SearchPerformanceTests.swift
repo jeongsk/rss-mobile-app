@@ -33,7 +33,7 @@ struct SearchPerformanceTests {
         print("[perf] seeded 20000 in \(Date().timeIntervalSince(start))s")
 
         let searcher = await Task.detached { ArticleSearcher(modelContainer: container) }.value
-        for (label, query) in [("rare", "우아한형제들"), ("common", "스위프트"), ("none", "없는검색어"),
+        for (label, query) in [("rare", "우아한형제들"), ("common", "스위프트"), ("none", "없는검색어"), ("twoWords", "동시성 스위프트"), ("twoWordsNone", "스위프트 없는검색어"),
                                ("feedScoped", "동시성")] {
             var q = ArticleQuery(search: query)
             if label == "feedScoped" { q.feedIDs = [feeds[3]] }

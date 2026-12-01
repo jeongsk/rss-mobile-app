@@ -243,6 +243,61 @@ struct ArticleSearchTests {
         #expect(try titles(ctx, list).isEmpty)
     }
 
+    @Test func multipleWordsMustAllMatchInAnyOrder() throws {
+        let container = Persistence.makeContainer(inMemory: true)
+        let ctx = container.mainContext
+        defer { withExtendedLifetime(container) {} }
+        make(ctx, guid: "1", title: "스위프트 동시성 입문", html: "<p>액터와 Sendable</p>", feedTitle: "토스 기술 블로그")
+        make(ctx, guid: "2", title: "스위프트 UI 팁", html: "<p>레이아웃</p>", feedTitle: "우아한형제들 기술블로그")
+        make(ctx, guid: "3", title: "러스트 동시성", html: "<p>tokio</p>")
+        try ctx.save()
+        #expect(try titles(ctx, .init(search: "동시성 스위프트")) == ["스위프트 동시성 입문"])  // 순서 무관
+        #expect(try titles(ctx, .init(search: "스위프트 동시성")) == ["스위프트 동시성 입문"])
+        #expect(try titles(ctx, .init(search: "sendable 토스")) == ["스위프트 동시성 입문"])  // 본문 + 피드 이름
+        #expect(try titles(ctx, .init(search: "SENDABLE  액터  입문")) == ["스위프트 동시성 입문"])
+        #expect(try titles(ctx, .init(search: "블로그 스위프트")) == ["스위프트 동시성 입문", "스위프트 UI 팁"])
+        #expect(try titles(ctx, .init(search: "동시성")) == ["스위프트 동시성 입문", "러스트 동시성"])
+        #expect(try titles(ctx, .init(search: "동시성 tokio 스위프트")).isEmpty)  // 한 단어라도 없으면 제외
+        // 피드 범위와 함께
+        #expect(try titles(ctx, .init(feedIDs: [UUID()], search: "동시성 스위프트")).isEmpty)
+    }
+
+    @Test func searcherSeesArticlesAddedDuringSearch() async throws {
+        let container = Persistence.makeContainer(inMemory: true)
+        let ctx = container.mainContext
+        make(ctx, guid: "1", title: "첫 스위프트 글", html: "")
+        try ctx.save()
+        let searcher = await Task.detached { ArticleSearcher(modelContainer: container) }.value
+        let query = ArticleQuery(search: "스위프트 글")
+        #expect(await searcher.keys(for: query, savedFirst: false, limit: 10) == ["f|1"])
+        let added = make(ctx, guid: "2", title: "새로 들어온 스위프트 글", html: "")
+        added.publishedAt = Date().addingTimeInterval(60)
+        try ctx.save()
+        #expect(await searcher.keys(for: query, savedFirst: false, limit: 10) == ["f|2", "f|1"])
+    }
+
+    @Test func savingArticlesBumpsVersionThrottled() async throws {
+        let container = Persistence.makeContainer(inMemory: true)
+        let app = AppModel(container: container)
+        let ctx = container.mainContext
+        #expect(app.articlesVersion == 0)
+        // 피드만 저장하면 올리지 않는다
+        ctx.insert(Feed(title: "F", feedURL: "https://e.com/f"))
+        try ctx.save()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(app.articlesVersion == 0)
+        make(ctx, guid: "1", title: "새 글", html: "")
+        try ctx.save()
+        for _ in 0..<20 where app.articlesVersion == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(app.articlesVersion == 1)
+        // 1초 안에 여러 번 바뀌면 한 번으로 묶는다
+        app.noteArticlesChanged()
+        app.noteArticlesChanged()
+        #expect(app.articlesVersion == 1)
+        try await Task.sleep(for: .seconds(AppModel.articleChangeInterval + 0.3))
+        #expect(app.articlesVersion == 2)
+    }
+
     @Test func findsArticlesByCurrentFeedNameAfterRename() throws {
         let container = Persistence.makeContainer(inMemory: true)
         let ctx = container.mainContext
@@ -254,10 +309,13 @@ struct ArticleSearchTests {
         feed.title = "내가 붙인 이름"
         try ctx.save()
         let feeds = try ctx.fetch(FetchDescriptor<Feed>())
-        #expect(ArticleQuery.feedIDs(matching: "붙인이름", in: feeds) == [feed.id])
+        #expect(ArticleQuery.feedIDs(matching: "붙인이름", in: feeds) == ["붙인이름": [feed.id]])
         #expect(ArticleQuery.feedIDs(matching: "  ", in: feeds).isEmpty)
         let q = ArticleQuery(search: "붙인 이름", nameMatchedFeedIDs: ArticleQuery.feedIDs(matching: "붙인 이름", in: feeds))
         #expect(try titles(ctx, q) == ["첫 글"])
+        // 단어마다 피드 이름이나 글 내용 중 한 곳에 있으면 된다
+        let mixed = ArticleQuery(search: "첫 붙인", nameMatchedFeedIDs: ArticleQuery.feedIDs(matching: "첫 붙인", in: feeds))
+        #expect(try titles(ctx, mixed) == ["첫 글"])
         // 예전 이름도 글에 남아 있어서 찾힌다
         #expect(try titles(ctx, .init(search: "old name")) == ["첫 글"])
         // 피드 범위와 함께 써도 그 피드 밖의 글은 나오지 않는다
@@ -280,8 +338,18 @@ struct SearchTextTests {
         #expect(SearchText.needle("한국ㅇㅓ") == "한국어")  // 따로 친 낱자도 글자로 합친다
         #expect(SearchText.needle("ㅍ") == SearchText.fold("ㅍ"))  // 낱자만 있으면 그대로 (맞는 글 없음)
         #expect(SearchText.needle("   ").isEmpty)
-        #expect(SearchText.matches("토스 기술 블로그", needle: SearchText.needle("기술블")))
-        #expect(!SearchText.matches("토스", needle: SearchText.needle("우아")))
+        #expect(SearchText.matches("토스 기술 블로그", terms: SearchText.terms("기술블")))
+        #expect(!SearchText.matches("토스", terms: SearchText.terms("우아")))
+    }
+
+    @Test func splitsIntoNormalizedTerms() {
+        #expect(SearchText.terms("  Swift   동시성 ") == ["swift", "동시성"])
+        #expect(SearchText.terms("ＳＷＩＦＴ swift") == ["swift"])  // 같은 단어는 한 번
+        #expect(SearchText.terms("기술 기술블로그") == ["기술블로그"])  // 다른 단어에 들어 있는 단어는 빼도 결과가 같다
+        #expect(SearchText.terms("블로그 스위ㅍ") == ["블로그", "스위"])  // 단어마다 같은 규칙
+        #expect(SearchText.terms(" \n ").isEmpty)
+        #expect(SearchText.matches("Swift 동시성 이야기", terms: SearchText.terms("동시성 swift")))
+        #expect(!SearchText.matches("Swift 이야기", terms: SearchText.terms("동시성 swift")))
     }
 
     @Test func debounceWaitsWhileTypingButClearsAtOnce() {

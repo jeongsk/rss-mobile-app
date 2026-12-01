@@ -197,10 +197,12 @@
   // 반환값: 찾은 개수. scroll 이 true 면 첫 번째 일치로 이동한다.
   R.find = function (term, scroll) {
     R.findClear();
-    // 목록 검색과 같은 규칙: 대소문자와 공백을 무시한다 ("기술블로그"로 "기술 블로그"도 칠한다)
-    const chars = Array.from((term || '').replace(/\s+/g, ''));
-    if (!chars.length || !(window.CSS && CSS.highlights)) return 0;
-    const re = new RegExp(chars.map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'giu');
+    // 목록 검색과 같은 규칙: 공백으로 나눈 단어를 각각 칠하고, 단어 안에서는 대소문자와 공백을 무시한다
+    // ("기술블로그"로 "기술 블로그"도 칠한다). 긴 단어를 먼저 맞춘다.
+    const words = (term || '').split(/\s+/).filter(w => w.length).sort((a, b) => b.length - a.length);
+    if (!words.length || !(window.CSS && CSS.highlights)) return 0;
+    const pattern = words.map(w => Array.from(w).map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*')).join('|');
+    const re = new RegExp(pattern, 'giu');
     const idx = allText();
     const ranges = [];
     for (let m = re.exec(idx.text); m && ranges.length < 300; m = re.exec(idx.text)) {

@@ -92,7 +92,7 @@ struct ArticleListContainer: View {
         }
     }
 
-    private var isSearching: Bool { !SearchText.needle(appliedSearch).isEmpty }
+    private var isSearching: Bool { !SearchText.terms(appliedSearch).isEmpty }
     /// 검색 중이고 "전체 글" 범위를 골랐는가
     private var widened: Bool { isSearching && searchScope == .everything }
 
@@ -133,7 +133,19 @@ struct ArticleListContainer: View {
         return q
     }
 
+    /// 검색 조건이 바뀌거나, 검색 중 글이 새로 들어오거나 바뀌면(articlesVersion) 다시 찾는다
+    private struct SearchTaskID: Equatable {
+        var request: ArticleQuery
+        var articlesVersion: Int
+    }
+
+    private var searchTaskID: SearchTaskID {
+        let request = searchRequest
+        return SearchTaskID(request: request, articlesVersion: request.isSearching ? app.articlesVersion : 0)
+    }
+
     /// 치는 동안은 기다렸다가 백그라운드에서 찾는다. 지울 때는 바로 반영한다.
+    /// 검색어는 그대로이고 글만 바뀐 경우는 기다리지 않고 다시 찾는다(이때는 "검색 중" 표시 없이 결과만 바뀐다).
     private func runSearch() async {
         let request = searchRequest
         let text = searchText
@@ -143,13 +155,14 @@ struct ArticleListContainer: View {
             searchedRequest = nil
             return
         }
-        if let wait = SearchDebounce.wait(before: text) {
+        if request != searchedRequest, let wait = SearchDebounce.wait(before: text) {
             do { try await Task.sleep(for: wait) } catch { return }
         }
         let keys = await app.searcher().keys(for: request, savedFirst: savedFirst(request), limit: ArticleListView.fetchLimit)
         guard !Task.isCancelled else { return }
-        matchKeys = keys
-        appliedSearch = text
+        // 같은 결과면 그대로 두어 목록을 다시 그리지 않는다. 목록은 글 id 로 그리므로 새 글이 끼어도 선택은 유지된다.
+        if keys != matchKeys { matchKeys = keys }
+        if appliedSearch != text { appliedSearch = text }
         searchedRequest = request
     }
 
@@ -157,7 +170,7 @@ struct ArticleListContainer: View {
         ArticleListView(query: query, savedFirst: savedFirst(query), layout: layout,
                         searchPending: searchPending, selection: $selection)
             .navigationTitle(title)
-            .task(id: searchRequest) { await runSearch() }
+            .task(id: searchTaskID) { await runSearch() }
             .onChange(of: appliedSearch, initial: true) { app.searchQuery = appliedSearch.trimmingCharacters(in: .whitespaces) }
             .searchable(text: $searchText, prompt: "제목·본문·피드 이름 검색")
             .searchScopes($searchScope) {
@@ -232,7 +245,9 @@ struct ArticleListView: View {
     @Binding var selection: PersistentIdentifier?
     @Query private var articles: [Article]
     @Query private var feeds: [Feed]
-    @Query private var highlightMatches: [Highlight]
+    /// 검색 중일 때 하이라이트·메모 후보 (단어 거르기는 highlightMatches 에서. 하이라이트는 많지 않다)
+    @Query private var highlightCandidates: [Highlight]
+    private let searchTerms: [String]
     @Environment(\.modelContext) private var context
     @Environment(\.openURL) private var openURL
     private let isSavedScope: Bool
@@ -260,12 +275,21 @@ struct ArticleListView: View {
                                         \.publishedAt, \.isRead, \.isStarred, \.contentStatusRaw,
                                         \.imagesCached, \.link, \.translatedTitle, \.savedAt]
         _articles = Query(descriptor)
-        let q = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        var hd = FetchDescriptor<Highlight>(
-            predicate: #Predicate { !q.isEmpty && ($0.quote.localizedStandardContains(q) || $0.note.localizedStandardContains(q)) },
-            sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
-        hd.fetchLimit = 20
-        _highlightMatches = Query(hd)
+        searchTerms = query.terms
+        let searching = query.isSearching
+        var hd = FetchDescriptor<Highlight>(predicate: #Predicate { _ in searching },
+                                            sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        hd.fetchLimit = 500
+        _highlightCandidates = Query(hd)
+    }
+
+    /// 인용문이나 메모에 모든 검색 단어가 들어 있는 하이라이트 (글 검색과 같은 규칙)
+    private var highlightMatches: [Highlight] {
+        guard !searchTerms.isEmpty else { return [] }
+        return Array(highlightCandidates.lazy.filter {
+            let quote = SearchText.fold($0.quote), note = SearchText.fold($0.note)
+            return self.searchTerms.allSatisfy { quote.contains($0) || note.contains($0) }
+        }.prefix(20))
     }
 
     static let fetchLimit = 1000
@@ -275,8 +299,9 @@ struct ArticleListView: View {
     }
 
     var body: some View {
-        Group {
-            if articles.isEmpty && highlightMatches.isEmpty {
+        let highlights = highlightMatches
+        return Group {
+            if articles.isEmpty && highlights.isEmpty {
                 if searchPending {
                     // 한글을 치는 도중의 글자는 아무것도 맞지 않으므로 "결과 없음"을 바로 보이지 않는다
                     ProgressView("검색 중…")
@@ -290,14 +315,14 @@ struct ArticleListView: View {
                     ContentUnavailableView("글이 없습니다", systemImage: "tray",
                                            description: Text("아래로 당겨 새로고침하세요."))
                 }
-            } else if layout == .grid && highlightMatches.isEmpty {
+            } else if layout == .grid && highlights.isEmpty {
                 grid
             } else {
-                list
+                list(highlights: highlights)
             }
         }
         .overlay(alignment: .top) {
-            if searchPending && !(articles.isEmpty && highlightMatches.isEmpty) {
+            if searchPending && !(articles.isEmpty && highlights.isEmpty) {
                 ProgressView()
                     .controlSize(.small)
                     .padding(8)
@@ -309,12 +334,12 @@ struct ArticleListView: View {
         .refreshable { await app.refreshAll() }
     }
 
-    private var list: some View {
+    private func list(highlights: [Highlight]) -> some View {
         let feedMap = feedsByID
         return List(selection: $selection) {
-            if !highlightMatches.isEmpty {
+            if !highlights.isEmpty {
                 Section("하이라이트·메모") {
-                    ForEach(highlightMatches) { h in
+                    ForEach(highlights) { h in
                         Button { open(h) } label: { HighlightRow(highlight: h) }
                             .buttonStyle(.plain)
                     }

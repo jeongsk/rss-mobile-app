@@ -31,6 +31,15 @@ final class SearchUITests: XCTestCase {
         XCTAssertTrue(title.exists)
         save("search-results")
 
+        // 여러 단어는 순서와 상관없이 모두 들어 있는 글을 찾는다
+        field.buttons.firstMatch.tap()  // 지우기
+        field.typeText("DAWN 11 river")
+        XCTAssertTrue(app.staticTexts["글 1개"].waitForExistence(timeout: 10), "여러 단어 검색 결과가 없음")
+        field.buttons.firstMatch.tap()
+        field.typeText("dawn 11 없는단어")
+        let none = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "없는단어")).firstMatch
+        XCTAssertTrue(none.waitForExistence(timeout: 10), "한 단어라도 없으면 결과가 없어야 함")
+
         // 피드 이름("UI 테스트")을 붙여 써도 찾는다
         field.buttons.firstMatch.tap()  // 지우기
         field.typeText("ui테스트")

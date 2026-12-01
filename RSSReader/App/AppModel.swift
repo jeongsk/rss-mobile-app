@@ -21,8 +21,48 @@ final class AppModel {
     private var refresherInstance: FeedRefresher?
     @ObservationIgnored private var searcherInstance: ArticleSearcher?
 
+    /// 글이 새로 들어오거나 바뀌어 저장될 때 올라간다. 검색 중인 목록은 이 값이 바뀌면 다시 찾는다.
+    /// 저장이 몰려도(갱신, 본문 저장) `articleChangeInterval` 에 한 번만 올린다.
+    private(set) var articlesVersion = 0
+    static let articleChangeInterval: TimeInterval = 1
+    @ObservationIgnored private var lastArticlesBump = Date.distantPast
+    @ObservationIgnored private var articlesBumpScheduled = false
+    @ObservationIgnored private var saveObserver: (any NSObjectProtocol)?
+
     init(container: ModelContainer) {
         self.container = container
+        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) {
+            [weak self, container] note in
+            // 이 앱의 저장소에 저장한 것만 본다 (위젯·테스트 등 다른 컨테이너 제외)
+            guard (note.object as? ModelContext)?.container === container, Self.touchesArticles(note.userInfo) else { return }
+            MainActor.assumeIsolated { self?.noteArticlesChanged() }
+        }
+    }
+
+    /// 저장 알림에 글(Article)이 새로 들어왔거나 바뀐 것이 있는가
+    nonisolated static func touchesArticles(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        let keys = [ModelContext.NotificationKey.insertedIdentifiers, .updatedIdentifiers].map(\.rawValue)
+        return keys.contains { key in
+            (userInfo?[key] as? [PersistentIdentifier])?.contains { $0.entityName == "Article" } == true
+        }
+    }
+
+    /// 바로 올리거나, 방금 올렸으면 남은 시간 뒤에 한 번만 올린다
+    func noteArticlesChanged(now: Date = Date()) {
+        guard !articlesBumpScheduled else { return }
+        let wait = lastArticlesBump.addingTimeInterval(Self.articleChangeInterval).timeIntervalSince(now)
+        guard wait > 0 else {
+            lastArticlesBump = now
+            articlesVersion += 1
+            return
+        }
+        articlesBumpScheduled = true
+        Task {
+            try? await Task.sleep(for: .seconds(wait))
+            articlesBumpScheduled = false
+            lastArticlesBump = Date()
+            articlesVersion += 1
+        }
     }
 
     private func refresher() async -> FeedRefresher {

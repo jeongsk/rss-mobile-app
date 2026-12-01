@@ -38,10 +38,12 @@ struct SidebarView: View {
 
     /// 이름이나 폴더 이름이 거르는 말과 맞는 피드. 거르지 않으면 nil
     private var filteredFeeds: [Feed]? {
-        let needle = SearchText.needle(feedFilter)
-        guard !needle.isEmpty else { return nil }
-        return feeds.filter {
-            SearchText.matches($0.title, needle: needle) || SearchText.matches($0.folder?.name ?? "", needle: needle)
+        let terms = SearchText.terms(feedFilter)
+        guard !terms.isEmpty else { return nil }
+        // 단어마다 피드 이름이나 폴더 이름 중 하나에 들어 있으면 된다
+        return feeds.filter { feed in
+            let title = SearchText.fold(feed.title), folder = SearchText.fold(feed.folder?.name ?? "")
+            return terms.allSatisfy { title.contains($0) || folder.contains($0) }
         }
     }
 

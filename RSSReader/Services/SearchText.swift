@@ -28,9 +28,21 @@ enum SearchText {
         return String(view)
     }
 
-    /// 화면에서 바로 거르는 짧은 글자(피드 이름 등)용
-    static func matches(_ text: String, needle: String) -> Bool {
-        needle.isEmpty || fold(text).contains(needle)
+    /// 검색창 입력을 공백으로 나눈 검색 단어들. 단어마다 `needle` 과 같은 규칙을 쓴다.
+    /// 글은 모든 단어를 순서와 상관없이 포함해야 맞는다. 같은 단어나 다른 단어에 들어 있는 단어는 뺀다(결과가 같으므로).
+    static func terms(_ query: String) -> [String] {
+        var unique: [String] = []
+        for part in query.split(whereSeparator: { $0.isWhitespace }) {
+            let term = needle(String(part))
+            if !term.isEmpty && !unique.contains(term) { unique.append(term) }
+        }
+        return unique.filter { term in !unique.contains { $0 != term && $0.contains(term) } }
+    }
+
+    /// 화면에서 바로 거르는 짧은 글자(피드 이름 등)용: 모든 검색 단어가 들어 있는가
+    static func matches(_ text: String, terms: [String]) -> Bool {
+        let folded = fold(text)
+        return terms.allSatisfy { folded.contains($0) }
     }
 
     /// 낱자(초성·중성·종성). 호환용 자모(ㄱ)는 fold 에서 조합용 자모(ᄀ)로 바뀐다.
@@ -51,6 +63,6 @@ enum SearchDebounce {
 
     /// 이 입력을 쿼리에 넣기 전에 기다릴 시간. nil 이면 바로 넣는다 (검색어를 지운 경우).
     static func wait(before typed: String) -> Duration? {
-        SearchText.needle(typed).isEmpty ? nil : delay
+        SearchText.terms(typed).isEmpty ? nil : delay
     }
 }
