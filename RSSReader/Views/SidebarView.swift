@@ -17,6 +17,8 @@ struct SidebarView: View {
     @State private var renamingFolder: Folder?
     @State private var creatingFolder = false
     @State private var deletingFeed: Feed?
+    /// 구독 이름 거르기 (피드 이름 또는 폴더 이름)
+    @State private var feedFilter = ""
 
     enum Sheet: String, Identifiable {
         case addFeed, addLink, importOPML, settings
@@ -34,61 +36,36 @@ struct SidebarView: View {
         Dictionary(grouping: unreadArticles, by: \.feedID).mapValues(\.count)
     }
 
+    /// 이름이나 폴더 이름이 거르는 말과 맞는 피드. 거르지 않으면 nil
+    private var filteredFeeds: [Feed]? {
+        let terms = SearchText.terms(feedFilter)
+        guard !terms.isEmpty else { return nil }
+        // 단어마다 피드 이름이나 폴더 이름 중 하나에 들어 있으면 된다
+        return feeds.filter { feed in
+            let title = SearchText.fold(feed.title), folder = SearchText.fold(feed.folder?.name ?? "")
+            return terms.allSatisfy { title.contains($0) || folder.contains($0) }
+        }
+    }
+
     var body: some View {
         let counts = unreadByFeed
         List(selection: $selection) {
-            Section {
-                row("전체", icon: "tray.full", tint: .blue, count: unreadArticles.count).tag(SidebarItem.all)
-                row("읽지 않음", icon: "circle.inset.filled", tint: .blue, count: unreadArticles.count).tag(SidebarItem.unread)
-                row("나중에 읽기", icon: "clock.fill", tint: .teal, count: saved.count).tag(SidebarItem.saved)
-                row("별표", icon: "star.fill", tint: .orange, count: starred.count).tag(SidebarItem.starred)
-                row("하이라이트", icon: "highlighter", tint: .yellow, count: highlights.count).tag(SidebarItem.highlights)
-            }
-
-            if !folders.isEmpty {
-                Section("폴더") {
-                    ForEach(folders) { folder in
-                        FolderRow(folder: folder, counts: counts, selection: $selection) { feed in
-                            feedMenu(feed)
-                        }
-                        .contextMenu {
-                            Button { renameText = folder.name; renamingFolder = folder } label: {
-                                Label("이름 변경", systemImage: "pencil")
-                            }
-                            Button {
-                                let all = !folder.sortedFeeds.allSatisfy(\.notifies)
-                                Task { await app.setNotifies(all, for: folder.sortedFeeds, context: context) }
-                            } label: {
-                                Label(folder.sortedFeeds.allSatisfy(\.notifies) ? "폴더 새 글 알림 끄기" : "폴더 새 글 알림 켜기",
-                                      systemImage: "bell")
-                            }
-                            Button(role: .destructive) { app.deleteFolder(folder, context: context) } label: {
-                                Label("폴더 삭제 (피드는 유지)", systemImage: "folder.badge.minus")
-                            }
-                        }
+            if let filtered = filteredFeeds {
+                Section("구독 \(filtered.count)개") {
+                    ForEach(filtered) { feed in
+                        feedRow(feed, count: counts[feed.id] ?? 0, folderName: feed.folder?.name)
                     }
                 }
-            }
-
-            let loose = feeds.filter { $0.folder == nil }
-            if !loose.isEmpty {
-                Section("피드") {
-                    ForEach(loose) { feed in
-                        feedRow(feed, count: counts[feed.id] ?? 0)
-                    }
-                }
-            }
-
-            if feeds.isEmpty {
-                Section {
-                    ContentUnavailableView {
-                        Label("구독이 없습니다", systemImage: "dot.radiowaves.up.forward")
-                    } description: {
-                        Text("+ 버튼으로 피드를 추가하거나 Feedly에서 가져오세요.")
-                    }
-                }
+            } else {
+                subscriptions(counts: counts)
             }
         }
+        .overlay {
+            if let filtered = filteredFeeds, filtered.isEmpty {
+                ContentUnavailableView.search(text: feedFilter.trimmingCharacters(in: .whitespaces))
+            }
+        }
+        .searchable(text: $feedFilter, prompt: "구독 찾기")
         .navigationTitle("내 RSS")
         .refreshable { await app.refreshAll() }
         #if DEBUG
@@ -162,6 +139,61 @@ struct SidebarView: View {
         }
     }
 
+    @ViewBuilder
+    private func subscriptions(counts: [UUID: Int]) -> some View {
+        Section {
+            row("전체", icon: "tray.full", tint: .blue, count: unreadArticles.count).tag(SidebarItem.all)
+            row("읽지 않음", icon: "circle.inset.filled", tint: .blue, count: unreadArticles.count).tag(SidebarItem.unread)
+            row("나중에 읽기", icon: "clock.fill", tint: .teal, count: saved.count).tag(SidebarItem.saved)
+            row("별표", icon: "star.fill", tint: .orange, count: starred.count).tag(SidebarItem.starred)
+            row("하이라이트", icon: "highlighter", tint: .yellow, count: highlights.count).tag(SidebarItem.highlights)
+        }
+
+        if !folders.isEmpty {
+            Section("폴더") {
+                ForEach(folders) { folder in
+                    FolderRow(folder: folder, counts: counts, selection: $selection) { feed in
+                        feedMenu(feed)
+                    }
+                    .contextMenu {
+                        Button { renameText = folder.name; renamingFolder = folder } label: {
+                            Label("이름 변경", systemImage: "pencil")
+                        }
+                        Button {
+                            let all = !folder.sortedFeeds.allSatisfy(\.notifies)
+                            Task { await app.setNotifies(all, for: folder.sortedFeeds, context: context) }
+                        } label: {
+                            Label(folder.sortedFeeds.allSatisfy(\.notifies) ? "폴더 새 글 알림 끄기" : "폴더 새 글 알림 켜기",
+                                  systemImage: "bell")
+                        }
+                        Button(role: .destructive) { app.deleteFolder(folder, context: context) } label: {
+                            Label("폴더 삭제 (피드는 유지)", systemImage: "folder.badge.minus")
+                        }
+                    }
+                }
+            }
+        }
+
+        let loose = feeds.filter { $0.folder == nil }
+        if !loose.isEmpty {
+            Section("피드") {
+                ForEach(loose) { feed in
+                    feedRow(feed, count: counts[feed.id] ?? 0)
+                }
+            }
+        }
+
+        if feeds.isEmpty {
+            Section {
+                ContentUnavailableView {
+                    Label("구독이 없습니다", systemImage: "dot.radiowaves.up.forward")
+                } description: {
+                    Text("+ 버튼으로 피드를 추가하거나 Feedly에서 가져오세요.")
+                }
+            }
+        }
+    }
+
     private func row(_ title: String, icon: String, tint: Color, count: Int) -> some View {
         HStack {
             Label { Text(title) } icon: { Image(systemName: icon).foregroundStyle(tint) }
@@ -170,9 +202,16 @@ struct SidebarView: View {
         }
     }
 
-    private func feedRow(_ feed: Feed, count: Int) -> some View {
+    private func feedRow(_ feed: Feed, count: Int, folderName: String? = nil) -> some View {
         HStack {
-            Label { Text(feed.title).lineLimit(1) } icon: { FeedIcon(feed: feed) }
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(feed.title).lineLimit(1)
+                    if let folderName {
+                        Text(folderName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            } icon: { FeedIcon(feed: feed) }
             Spacer()
             CountBadge(count: count)
         }

@@ -197,13 +197,16 @@
   // 반환값: 찾은 개수. scroll 이 true 면 첫 번째 일치로 이동한다.
   R.find = function (term, scroll) {
     R.findClear();
-    const needle = (term || '').trim().toLowerCase();
-    if (!needle || !(window.CSS && CSS.highlights)) return 0;
+    // 목록 검색과 같은 규칙: 공백으로 나눈 단어를 각각 칠하고, 단어 안에서는 대소문자와 공백을 무시한다
+    // ("기술블로그"로 "기술 블로그"도 칠한다). 긴 단어를 먼저 맞춘다.
+    const words = (term || '').split(/\s+/).filter(w => w.length).sort((a, b) => b.length - a.length);
+    if (!words.length || !(window.CSS && CSS.highlights)) return 0;
+    const pattern = words.map(w => Array.from(w).map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*')).join('|');
+    const re = new RegExp(pattern, 'giu');
     const idx = allText();
-    const hay = idx.text.toLowerCase();
     const ranges = [];
-    for (let at = hay.indexOf(needle); at !== -1 && ranges.length < 300; at = hay.indexOf(needle, at + needle.length)) {
-      const a = point(idx, at), b = point(idx, at + needle.length);
+    for (let m = re.exec(idx.text); m && ranges.length < 300; m = re.exec(idx.text)) {
+      const a = point(idx, m.index), b = point(idx, m.index + m[0].length);
       if (!a || !b) continue;
       const range = document.createRange();
       range.setStart(a[0], a[1]);

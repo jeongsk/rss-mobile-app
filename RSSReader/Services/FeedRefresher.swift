@@ -277,15 +277,41 @@ final class FeedRefresher {
         }
     }
 
-    /// 검색용 평문이 없는 기존 글을 채운다 (업데이트 직후 한 번). 한 번에 많이 처리하지 않고 틈틈이 양보한다.
+    private struct SearchTextInput: Sendable {
+        let title: String, translatedTitle: String?, feedTitle: String, author: String?, html: String
+    }
+
+    /// 검색용 평문이 없거나 예전 규칙(`SearchText.formatMark` 가 다름)으로 만든 글을 다시 만든다 (업데이트 직후 한 번).
+    /// 본문 정리는 메인 스레드 밖에서 하고, 쓰기만 메인 컨텍스트에서 한다. 틈틈이 양보한다.
     func backfillSearchText() async {
         let ctx = freshContext()
+        let mark = SearchText.formatMark
         while !Task.isCancelled {
-            var descriptor = FetchDescriptor<Article>(predicate: #Predicate { $0.searchText == "" })
-            descriptor.fetchLimit = 100
+            var descriptor = FetchDescriptor<Article>(predicate: #Predicate { !$0.searchText.starts(with: mark) })
+            descriptor.fetchLimit = 50
             guard let batch = try? ctx.fetch(descriptor), !batch.isEmpty else { return }
-            for a in batch { a.refreshSearchText() }
-            try? ctx.save()
+            let inputs = batch.map {
+                SearchTextInput(title: $0.title, translatedTitle: $0.translatedTitle, feedTitle: $0.feedTitle,
+                                author: $0.author, html: $0.bestHTML)
+            }
+            let texts = await Task.detached(priority: .utility) {
+                inputs.map {
+                    Article.makeSearchText(title: $0.title, translatedTitle: $0.translatedTitle,
+                                           feedTitle: $0.feedTitle, author: $0.author, html: $0.html)
+                }
+            }.value
+            for (i, article) in batch.enumerated() where !article.isDeleted {
+                let input = inputs[i]
+                // 기다리는 사이 제목이나 본문이 바뀌었으면 지금 값으로 다시 만든다
+                if article.title == input.title && article.translatedTitle == input.translatedTitle
+                    && article.bestHTML.utf8.count == input.html.utf8.count {
+                    article.searchText = texts[i]
+                } else {
+                    article.refreshSearchText()
+                }
+            }
+            // 저장이 실패하면 같은 글을 계속 다시 받게 되므로 멈춘다
+            guard (try? ctx.save()) != nil else { return }
             await Task.yield()
         }
     }

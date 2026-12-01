@@ -99,7 +99,8 @@ final class Article {
     /// 목록 썸네일/매거진 대표 이미지
     var imageURL: String?
     var feedHTML: String = ""
-    /// 검색용 본문 평문 (태그 제거, 앞 2만 자). 목록 쿼리에서는 읽지 않는다.
+    /// 검색용 평문: 제목·피드 이름·저자·본문(태그 제거, 앞 2만 자)을 `SearchText.fold` 로 접은 것
+    /// (소문자, 공백 없음). 목록 쿼리에서는 읽지 않는다.
     var searchText: String = ""
     /// 목록에 보여줄 짧은 요약 (평문)
     var snippet: String = ""
@@ -200,11 +201,18 @@ final class Article {
         stateUpdatedAt = Date()
     }
 
-    /// 제목·번역 제목·피드 이름·저자·본문을 한 덩어리 평문으로 만든다.
-    /// 제목 등이 바뀌었을 때도 다시 만들며, 비어 있지 않으므로 "아직 만들지 않음"(빈 문자열)과 구분된다.
+    /// 제목·번역 제목·피드 이름·저자·본문을 한 덩어리 검색용 평문으로 만든다. 제목 등이 바뀌었을 때도 다시 만든다.
     func refreshSearchText() {
+        searchText = Article.makeSearchText(title: title, translatedTitle: translatedTitle, feedTitle: feedTitle,
+                                            author: author, html: bestHTML)
+    }
+
+    /// 앞에 `SearchText.formatMark` 를 붙여 지금 규칙으로 만든 값임을 표시한다.
+    /// 표시가 없는 값(빈 문자열, 예전 규칙)은 실행할 때 다시 만든다.
+    static func makeSearchText(title: String, translatedTitle: String?, feedTitle: String,
+                               author: String?, html: String) -> String {
         let header = [title, translatedTitle, feedTitle, author].compactMap { $0 }.joined(separator: " ")
-        searchText = header + "\n" + Article.makeSearchText(bestHTML)
+        return SearchText.formatMark + SearchText.fold(header + " " + makeSearchText(html))
     }
 
     static func makeSearchText(_ html: String) -> String {
