@@ -62,6 +62,30 @@ final class SearchUITests: XCTestCase {
         save("search-empty")
     }
 
+    /// 아이폰에서 사이드바로 돌아갔다가 화면을 다시 고르면 새 목록이 나타나자마자 사라졌다고 알려진다(onDisappear).
+    /// 그 뒤에도 검색어를 치면 결과가 바뀌어야 한다.
+    func testSearchWorksAfterReselectingFromSidebar() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixtureArticle"]
+        app.launch()
+
+        let title = app.staticTexts["UI 테스트용 글"]
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "고정 글이 목록에 없음")
+        app.navigationBars.buttons.element(boundBy: 0).tap()  // 사이드바로
+        let all = app.buttons["전체"].exists ? app.buttons["전체"] : app.staticTexts["전체"]
+        XCTAssertTrue(all.waitForExistence(timeout: 5), "사이드바에 전체가 없음")
+        all.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+
+        let field = app.searchFields["제목·본문·피드 이름 검색"]
+        if !field.exists { app.swipeDown() }
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "검색창이 없음")
+        field.tap()
+        field.typeText("테스트용")
+        XCTAssertTrue(app.staticTexts["글 1개"].waitForExistence(timeout: 10), "다시 고른 화면에서 검색이 반영되지 않음")
+        save("search-after-reselect")
+    }
+
     func testSidebarFiltersSubscriptions() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-fixtureArticle", "-sidebar"]
