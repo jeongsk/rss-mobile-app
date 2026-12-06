@@ -43,6 +43,8 @@ struct ArticleListContainer: View {
     @State private var searchedRequest: ArticleQuery?
     @State private var matchKeys: [String]?
     @State private var searchScope = SearchScope.current
+    /// 진행 중인 검색. 조건이 바뀌면 취소하고 새로 시작한다.
+    @State private var searchTask: Task<Void, Never>?
 
     enum SearchScope: String, CaseIterable, Identifiable {
         case current = "현재 화면", everything = "전체 글"
@@ -170,7 +172,12 @@ struct ArticleListContainer: View {
         ArticleListView(query: query, savedFirst: savedFirst(query), layout: layout,
                         searchPending: searchPending, selection: $selection)
             .navigationTitle(title)
-            .task(id: searchTaskID) { await runSearch() }
+            // .task(id:) 를 쓰지 않는다: 아이폰에서 사이드바로 돌아갔다 화면을 다시 고르면 새 목록이 나타나자마자
+            // onDisappear 를 받는데, 그러면 .task 가 취소된 채 검색어가 바뀌어도 다시 돌지 않아 결과가 그대로 남는다.
+            .onChange(of: searchTaskID, initial: true) {
+                searchTask?.cancel()
+                searchTask = Task { await runSearch() }
+            }
             .onChange(of: appliedSearch, initial: true) { app.searchQuery = appliedSearch.trimmingCharacters(in: .whitespaces) }
             .searchable(text: $searchText, prompt: "제목·본문·피드 이름 검색")
             .searchScopes($searchScope) {
